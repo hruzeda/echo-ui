@@ -1,9 +1,19 @@
 <script setup lang="ts">
 import { IonContent, IonPage } from '@ionic/vue';
-import { computed, onBeforeUnmount, ref } from 'vue';
-import { extractKaraokeFiles, parseSrt, type SubtitleCue } from '@/karaoke';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import {
+  extractKaraokeFiles,
+  getCuePhase,
+  getLyricDisplay,
+  groupLyricLines,
+  parseSrt,
+  type KaraokeFiles,
+  type SubtitleCue,
+} from '@/karaoke';
+import { cacheSong, getCachedSong } from '@/songCache';
 
 const videoUrl = ref('');
+const lyrics = ref('');
 const loading = ref(false);
 const error = ref('');
 const subtitleError = ref('');
@@ -11,42 +21,120 @@ const audioUrl = ref('');
 const cues = ref<SubtitleCue[]>([]);
 const currentTime = ref(0);
 const subtitleName = ref('');
+const cacheNotice = ref('');
+const preparedUrl = ref('');
+const setupCollapsed = ref(false);
+const preparedLyrics = ref<string | null>(null);
+const lyricsContainer = ref<HTMLElement | null>(null);
+const lyricMeasurements = ref<HTMLElement | null>(null);
+const visibleOption = ref(0);
 let request: AbortController | undefined;
+let lyricObserver: ResizeObserver | undefined;
 
-const activeCues = computed(() =>
-  cues.value.filter((cue) => cue.start <= currentTime.value && currentTime.value < cue.end),
+const lyricLines = computed(() => groupLyricLines(cues.value, preparedLyrics.value));
+const lyricDisplay = computed(() => getLyricDisplay(cues.value, lyricLines.value, currentTime.value));
+const lyricsLength = computed(() => Array.from(lyrics.value).length);
+const lineOptions = computed(() => {
+  const index = lyricDisplay.value.index;
+  return [[0], [0, 1], [-1, 0, 1], [-1, 0, 1, 2], [-2, -1, 0, 1, 2]].map((offsets) =>
+    offsets
+      .map((offset) => ({ line: lyricLines.value[index + offset], offset }))
+      .filter((entry) => lyricDisplay.value.current && entry.line !== undefined),
+  );
+});
+
+function measureLyrics() {
+  const container = lyricsContainer.value;
+  const measurements = lyricMeasurements.value;
+  if (!container || !measurements) return;
+  const style = getComputedStyle(container);
+  const available = container.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+  const options = Array.from(measurements.children);
+  let selected = 0;
+  for (let i = 0; i < options.length; i++) {
+    if (options[i].getBoundingClientRect().height <= available + 0.5) selected = i;
+    else break;
+  }
+  visibleOption.value = selected;
+}
+
+watch(
+  [lineOptions, () => lyricDisplay.value.countdown, currentTime],
+  async () => {
+    await nextTick();
+    measureLyrics();
+  },
+  { flush: 'post' },
 );
-const nextCue = computed(() => cues.value.find((cue) => cue.start > currentTime.value));
 
-async function prepareSong() {
+onMounted(() => {
+  lyricObserver = new ResizeObserver(measureLyrics);
+  if (lyricsContainer.value) lyricObserver.observe(lyricsContainer.value);
+  lyricMeasurements.value?.querySelectorAll('.lyric-window').forEach((element) => lyricObserver?.observe(element));
+});
+
+async function prepareSong(force = false) {
   if (loading.value) return;
+  const url = videoUrl.value.trim();
+  const suppliedLyrics = lyrics.value || null;
   error.value = '';
   subtitleError.value = '';
+  cacheNotice.value = '';
+  if (suppliedLyrics && !suppliedLyrics.trim()) {
+    error.value = 'Lyrics cannot contain only whitespace.';
+    return;
+  }
+  if (suppliedLyrics && Array.from(suppliedLyrics).length > 10000) {
+    error.value = 'Lyrics must be 10,000 characters or fewer.';
+    return;
+  }
   loading.value = true;
   request = new AbortController();
 
   try {
-    const base = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
-    const response = await fetch(`${base}/separate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/zip' },
-      body: JSON.stringify({ url: videoUrl.value.trim() }),
-      signal: request.signal,
-    });
-    if (!response.ok) {
-      const body = await response.json().catch(() => null);
-      throw new Error(typeof body?.detail === 'string' ? body.detail : `Server returned ${response.status}.`);
+    let files: KaraokeFiles | undefined;
+    if (!force) {
+      try {
+        files = await getCachedSong(url, suppliedLyrics);
+        if (files) cacheNotice.value = 'Loaded from this device.';
+      } catch {
+        cacheNotice.value = 'Could not read the local song cache.';
+      }
     }
-
-    const files = await extractKaraokeFiles(await response.arrayBuffer());
+    if (request.signal.aborted) return;
+    const fromCache = !!files;
+    if (!files) {
+      const base = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+      const response = await fetch(`${base}/separate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/zip' },
+        body: JSON.stringify(suppliedLyrics === null ? { url } : { url, lyrics: suppliedLyrics }),
+        signal: request.signal,
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(typeof body?.detail === 'string' ? body.detail : `Server returned ${response.status}.`);
+      }
+      files = await extractKaraokeFiles(await response.arrayBuffer());
+    }
     if (request.signal.aborted) return;
     const parsedCues = files.subtitles !== null ? parseSrt(files.subtitles) : [];
     const newUrl = URL.createObjectURL(files.audio);
     if (audioUrl.value) URL.revokeObjectURL(audioUrl.value);
     audioUrl.value = newUrl;
     cues.value = parsedCues;
+    preparedLyrics.value = suppliedLyrics;
     subtitleName.value = files.subtitleName || '';
     currentTime.value = 0;
+    preparedUrl.value = url;
+    if (!fromCache) {
+      try {
+        await cacheSong(url, suppliedLyrics, files);
+        if (!cacheNotice.value) cacheNotice.value = 'Saved on this device.';
+      } catch {
+        cacheNotice.value = 'The track is ready, but could not be saved to the local song cache.';
+      }
+    }
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === 'AbortError') return;
     error.value = cause instanceof Error ? cause.message : 'Could not prepare this song.';
@@ -63,6 +151,7 @@ async function loadSubtitles(event: Event) {
   subtitleError.value = '';
   try {
     cues.value = parseSrt(await file.text());
+    preparedLyrics.value = null;
     subtitleName.value = file.name;
   } catch (cause) {
     subtitleError.value = cause instanceof Error ? cause.message : 'Could not read the subtitle file.';
@@ -76,6 +165,7 @@ function updateTime(event: Event) {
 }
 
 onBeforeUnmount(() => {
+  lyricObserver?.disconnect();
   request?.abort();
   if (audioUrl.value) URL.revokeObjectURL(audioUrl.value);
 });
@@ -90,23 +180,35 @@ onBeforeUnmount(() => {
           <span class="top-label"><span class="status-dot"></span> YOUR PERSONAL KARAOKE STUDIO</span>
         </header>
 
-        <main>
+        <main :class="{ 'focus-mode': setupCollapsed }">
           <section class="intro">
             <div class="eyebrow"><span></span> YOUR STAGE AWAITS</div>
             <h1>Every song has<br /><em>your voice</em> in it.</h1>
             <p>Turn a song into your next sing-along. Just add a link, and we’ll set the stage.</p>
           </section>
 
-          <section class="workspace" aria-label="Karaoke studio">
+          <section class="workspace" :class="{ 'is-collapsed': setupCollapsed }" aria-label="Karaoke studio">
             <div class="setup">
-              <div class="section-heading">
-                <span class="step-number">01</span>
-                <div>
-                  <h2>Pick your song</h2>
-                  <p>Start with a YouTube link</p>
+              <div class="setup-heading">
+                <div class="section-heading">
+                  <span class="step-number">01</span>
+                  <div>
+                    <h2>Pick your song</h2>
+                    <p>Start with a YouTube link</p>
+                  </div>
                 </div>
+                <button
+                  v-if="audioUrl"
+                  class="collapse-button"
+                  type="button"
+                  aria-controls="song-form"
+                  :aria-expanded="!setupCollapsed"
+                  @click="setupCollapsed = !setupCollapsed"
+                >
+                  {{ setupCollapsed ? 'Choose song' : 'Collapse' }}
+                </button>
               </div>
-              <form @submit.prevent="prepareSong">
+              <form id="song-form" v-show="!setupCollapsed" @submit.prevent="prepareSong()">
                 <label for="video-url">VIDEO URL</label>
                 <div class="input-wrap">
                   <span class="link-icon" aria-hidden="true">↗</span>
@@ -118,17 +220,37 @@ onBeforeUnmount(() => {
                     placeholder="https://youtube.com/watch?v=..."
                   />
                 </div>
+                <details class="lyrics-options">
+                  <summary>Add lyrics for alignment (optional)</summary>
+                  <label for="alignment-lyrics">LYRICS</label>
+                  <textarea
+                    id="alignment-lyrics"
+                    v-model="lyrics"
+                    rows="4"
+                    placeholder="Paste the lyrics to improve their timing"
+                    aria-describedby="lyrics-help"
+                  ></textarea>
+                  <p id="lyrics-help" class="lyrics-help">{{ lyricsLength }} / 10,000 characters</p>
+                </details>
                 <button class="prepare-button" type="submit" :disabled="loading">
                   <span>{{ loading ? 'Preparing your song...' : 'Create karaoke track' }}</span><span aria-hidden="true"
                     >↗</span
                   >
                 </button>
-                <p v-if="loading" class="form-note" role="status">
-                  Separating audio can take a few minutes. Hang tight.
-                </p>
-                <p v-if="error" class="error" role="alert">{{ error }}</p>
+                <button
+                  v-if="preparedUrl && preparedUrl === videoUrl.trim()"
+                  class="reprocess-button"
+                  type="button"
+                  :disabled="loading"
+                  @click="prepareSong(true)"
+                >
+                  Reprocess track
+                </button>
               </form>
-              <div class="setup-footer"><span>✦</span> A LITTLE MAGIC, A LOT OF MUSIC</div>
+              <p v-if="loading" class="form-note" role="status">Separating audio can take a few minutes. Hang tight.</p>
+              <p v-if="cacheNotice" class="form-note" role="status">{{ cacheNotice }}</p>
+              <p v-if="error" class="error" role="alert">{{ error }}</p>
+              <div v-if="!setupCollapsed" class="setup-footer"><span>✦</span> A LITTLE MAGIC, A LOT OF MUSIC</div>
             </div>
 
             <div class="stage">
@@ -143,16 +265,25 @@ onBeforeUnmount(() => {
                 <span class="live-badge"><span></span> {{ audioUrl ? 'READY TO PLAY' : 'WAITING FOR A TRACK' }}</span>
               </div>
 
-              <div class="lyrics" aria-label="Lyrics">
-                <template v-if="activeCues.length">
-                  <p v-for="cue in activeCues" :key="`${cue.start}-${cue.end}-${cue.text}`" class="current-lyric">
-                    {{ cue.text }}
-                  </p>
-                  <p v-if="nextCue" class="next-lyric">{{ nextCue.text }}</p>
-                </template>
-                <template v-else-if="cues.length">
-                  <p class="lyric-placeholder">{{ nextCue ? 'Listen for your cue...' : 'That’s a wrap.' }}</p>
-                  <p v-if="nextCue" class="next-lyric">{{ nextCue.text }}</p>
+              <div ref="lyricsContainer" class="lyrics" aria-label="Lyrics">
+                <template v-if="cues.length">
+                  <div class="lyric-window">
+                    <p v-if="lyricDisplay.countdown" class="countdown" aria-label="Lyrics begin in">
+                      {{ lyricDisplay.countdown }}
+                    </p>
+                    <p v-if="!lyricDisplay.current" class="lyric-placeholder">That’s a wrap.</p>
+                    <p
+                      v-for="{ line, offset } in lineOptions[visibleOption]"
+                      :key="offset"
+                      class="lyric-line"
+                      :class="offset === 0 ? 'current-lyric' : offset > 0 ? 'next-lyric' : 'previous-lyric'"
+                    >
+                      <template v-for="(cue, index) in line.cues" :key="index"
+                        >{{ index ? ' ' : ''
+                        }}<span :class="`lyric-${getCuePhase(cue, currentTime)}`">{{ cue.text }}</span></template
+                      >
+                    </p>
+                  </div>
                 </template>
                 <template v-else>
                   <div class="music-symbol" aria-hidden="true">♫</div>
@@ -167,6 +298,23 @@ onBeforeUnmount(() => {
                     }}
                   </p>
                 </template>
+                <div ref="lyricMeasurements" class="lyric-measurements" aria-hidden="true">
+                  <div v-for="(option, optionIndex) in lineOptions" :key="optionIndex" class="lyric-window">
+                    <p v-if="lyricDisplay.countdown" class="countdown">{{ lyricDisplay.countdown }}</p>
+                    <p v-if="!lyricDisplay.current" class="lyric-placeholder">That’s a wrap.</p>
+                    <p
+                      v-for="{ line, offset } in option"
+                      :key="offset"
+                      class="lyric-line"
+                      :class="{ 'is-current': offset === 0 }"
+                    >
+                      <template v-for="(cue, index) in line.cues" :key="index"
+                        >{{ index ? ' ' : ''
+                        }}<span :class="`lyric-${getCuePhase(cue, currentTime)}`">{{ cue.text }}</span></template
+                      >
+                    </p>
+                  </div>
+                </div>
               </div>
 
               <div class="player">
@@ -187,6 +335,7 @@ onBeforeUnmount(() => {
                   @seeked="updateTime"
                   @loadedmetadata="updateTime"
                   @ended="updateTime"
+                  @play="setupCollapsed = true"
                   @error="error = 'Unable to play the instrumental audio.'"
                 />
                 <div v-else class="empty-player">
@@ -227,13 +376,17 @@ ion-content {
 }
 .app-shell {
   min-height: 100%;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
   color: #242721;
   font-family: Arial, sans-serif;
 }
 .topbar {
-  height: 82px;
-  padding: 0 7%;
+  min-height: calc(64px + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) max(7%, env(safe-area-inset-right)) 0 max(7%, env(safe-area-inset-left));
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   border-bottom: 1px solid #e5e3db;
@@ -290,13 +443,20 @@ footer {
   display: inline-block;
 }
 main {
+  width: 100%;
   max-width: 1160px;
-  margin: auto;
+  margin: 0 auto;
   padding: 0 28px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
 }
 .intro {
   text-align: center;
-  padding: 76px 0 54px;
+  padding: clamp(12px, 3vh, 36px) 0;
+}
+.focus-mode .intro {
+  display: none;
 }
 .eyebrow {
   color: #c16f50;
@@ -311,10 +471,10 @@ main {
   background: #c16f50;
 }
 h1 {
-  margin: 20px 0 18px;
+  margin: 12px 0 8px;
   font-family: Georgia, serif;
   font-weight: 400;
-  font-size: clamp(42px, 5.7vw, 70px);
+  font-size: clamp(36px, min(5.7vw, 8vh), 64px);
   line-height: 1.05;
   letter-spacing: -2.5px;
 }
@@ -331,17 +491,51 @@ h1 em {
 .workspace {
   display: grid;
   grid-template-columns: 0.88fr 1.12fr;
+  flex: 1 0 auto;
   border: 1px solid #e4e3db;
   border-radius: 12px;
   overflow: hidden;
   box-shadow: 0 18px 50px #333b2410;
+}
+.workspace.is-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.workspace.is-collapsed .setup {
+  padding: 12px 16px;
+}
+.workspace.is-collapsed .section-heading p {
+  display: none;
+}
+.workspace.is-collapsed .setup h2 {
+  margin-bottom: 0;
+  font-size: 18px;
+}
+.workspace.is-collapsed .form-note {
+  margin: 4px 0 0;
 }
 .setup {
   background: #fffefa;
   padding: 32px;
   display: flex;
   flex-direction: column;
-  min-height: 490px;
+  min-height: 0;
+}
+.setup-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.collapse-button {
+  padding: 8px 10px;
+  border: 1px solid #b8c8b3;
+  border-radius: 5px;
+  background: transparent;
+  color: #536b4e;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
 }
 .section-heading {
   display: flex;
@@ -372,7 +566,7 @@ h2 {
   font-size: 12px;
 }
 form {
-  margin-top: 55px;
+  margin-top: clamp(18px, 4vh, 40px);
 }
 label {
   display: block;
@@ -408,6 +602,36 @@ input::placeholder {
 .input-wrap:focus-within {
   outline: 2px solid #9cad8d;
 }
+.lyrics-options {
+  margin-top: 12px;
+}
+.lyrics-options summary {
+  color: #536b4e;
+  font-size: 12px;
+  cursor: pointer;
+}
+.lyrics-options label {
+  margin-top: 12px;
+}
+.lyrics-options textarea {
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid #e4e5dc;
+  border-radius: 6px;
+  background: #fafbf7;
+  color: #252820;
+  font: inherit;
+  font-size: 13px;
+  resize: vertical;
+}
+.lyrics-options textarea:focus-visible {
+  outline: 2px solid #9cad8d;
+}
+.lyrics-help {
+  margin: 4px 0 0;
+  color: #767b6c;
+  font-size: 11px;
+}
 .prepare-button {
   width: 100%;
   margin-top: 12px;
@@ -431,6 +655,18 @@ input::placeholder {
   font-size: 12px;
   line-height: 1.5;
 }
+.reprocess-button {
+  padding: 0;
+  background: transparent;
+  color: #536b4e;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.reprocess-button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
 .error {
   color: #a7392d;
   font-size: 13px;
@@ -439,7 +675,7 @@ input::placeholder {
 }
 .setup-footer {
   margin-top: auto;
-  padding-top: 40px;
+  padding-top: 20px;
   color: #b2b5a9;
   letter-spacing: 1px;
 }
@@ -452,6 +688,7 @@ input::placeholder {
   padding: 32px;
   display: flex;
   flex-direction: column;
+  min-height: 0;
 }
 .stage-top {
   display: flex;
@@ -474,12 +711,15 @@ input::placeholder {
   margin-right: 4px;
 }
 .lyrics {
-  flex: 1;
-  min-height: 210px;
-  padding: 35px 0;
+  position: relative;
+  flex: 1 1 0;
+  min-height: 90px;
+  padding: 16px 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   justify-content: center;
+  justify-content: safe center;
   align-items: center;
   text-align: center;
 }
@@ -495,26 +735,52 @@ input::placeholder {
   color: #6b7967;
   margin: 0;
 }
+.countdown {
+  margin: 0;
+  color: #c16f50;
+  font-size: 15px;
+  font-weight: 700;
+}
 .lyric-hint {
   color: #a4aea0;
   font-size: 12px;
   margin: 10px 0 0;
 }
-.current-lyric {
-  font-family: Georgia, serif;
-  font-size: clamp(22px, 3vw, 32px);
-  line-height: 1.4;
-  white-space: pre-line;
-  margin: 0 0 12px;
-  color: #344a31;
+.lyric-window {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
-.next-lyric {
+.lyric-measurements {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+.lyric-line {
   font-family: Georgia, serif;
-  white-space: pre-line;
   font-size: 17px;
   line-height: 1.4;
-  color: #a2b09c;
-  margin: 12px 0 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  margin: 0;
+  color: #344a31;
+}
+.current-lyric,
+.lyric-line.is-current {
+  font-size: clamp(22px, 3vw, 32px);
+}
+.lyric-upcoming {
+  opacity: 0.65;
+}
+.lyric-active {
+  color: #93452e;
+  font-weight: 700;
 }
 .player {
   border-top: 1px solid #dce3d8;
@@ -602,7 +868,7 @@ audio {
 footer {
   color: #b4b6ab;
   text-align: center;
-  padding: 39px 0 50px;
+  padding: 12px 0 calc(12px + env(safe-area-inset-bottom));
   font-size: 9px;
 }
 footer span {
@@ -611,38 +877,110 @@ footer span {
 }
 @media (max-width: 700px) {
   .topbar {
-    height: 68px;
-    padding: 0 20px;
+    min-height: calc(54px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) max(20px, env(safe-area-inset-right)) 0 max(20px, env(safe-area-inset-left));
   }
   .top-label {
     font-size: 8px;
     letter-spacing: 0.7px;
   }
   main {
-    padding: 0 16px;
+    padding: 0 max(16px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(16px, env(safe-area-inset-left));
   }
   .intro {
-    padding: 54px 0 38px;
+    padding: 8px 0;
+  }
+  .intro h1 {
+    margin: 0;
+    font-size: clamp(20px, 5.5vw, 25px);
+    letter-spacing: -0.7px;
+  }
+  .intro h1 em::before {
+    content: ' ';
+    white-space: pre;
+  }
+  .intro h1 br,
+  .eyebrow,
+  .live-badge,
+  .section-heading p,
+  footer {
+    display: none;
+  }
+  .intro > p {
+    display: none;
   }
   .workspace {
     grid-template-columns: 1fr;
   }
   .setup {
     min-height: 0;
-    padding: 26px;
+    padding: 12px;
   }
   form {
-    margin-top: 35px;
+    margin-top: 8px;
+  }
+  .lyrics-options {
+    margin-top: 8px;
+  }
+  input[type='url'] {
+    height: 44px;
+  }
+  .prepare-button {
+    padding: 12px 17px;
   }
   .setup-footer {
-    padding-top: 30px;
+    display: none;
   }
   .stage {
-    padding: 26px;
-    min-height: 410px;
+    padding: 12px;
   }
   .stage-top {
     flex-wrap: wrap;
+  }
+  .player {
+    padding-top: 10px;
+  }
+  audio {
+    margin-top: 8px;
+  }
+  .subtitle-upload {
+    margin-top: 10px;
+    padding-top: 10px;
+  }
+}
+@media (max-width: 700px) and (orientation: landscape) {
+  .intro {
+    display: none;
+  }
+  .workspace {
+    grid-template-columns: 1fr 1fr;
+  }
+  .workspace.is-collapsed .stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      'heading player'
+      'lyrics player'
+      'lyrics subtitles'
+      'lyrics error';
+    column-gap: 16px;
+  }
+  .workspace.is-collapsed .stage-top {
+    grid-area: heading;
+  }
+  .workspace.is-collapsed .lyrics {
+    grid-area: lyrics;
+    min-height: 0;
+  }
+  .workspace.is-collapsed .player {
+    grid-area: player;
+    align-self: end;
+  }
+  .workspace.is-collapsed .subtitle-upload {
+    grid-area: subtitles;
+  }
+  .workspace.is-collapsed .subtitle-error {
+    grid-area: error;
   }
 }
 </style>

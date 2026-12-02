@@ -8,10 +8,11 @@ export default defineConfig({
   plugins: [vue(), legacy()],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './src'),
+      '@': path.resolve(import.meta.dirname, './src'),
     },
   },
   server: {
+    host: '0.0.0.0',
     proxy: {
       '/separate': process.env.ECHO_API_URL || 'http://127.0.0.1:8000',
     },

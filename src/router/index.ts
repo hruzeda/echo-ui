@@ -2,7 +2,6 @@ import { createRouter, createWebHistory } from '@ionic/vue-router';
 import type { RouteRecordRaw } from 'vue-router';
 
 import HomePage from '../views/HomePage.vue';
-import ViewMessagePage from '../views/ViewMessagePage.vue'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -13,10 +12,6 @@ const routes: RouteRecordRaw[] = [
     path: '/home',
     name: 'Home',
     component: HomePage,
-  },
-  {
-    path: '/message/:id',
-    component: ViewMessagePage,
   },
 ];
 
