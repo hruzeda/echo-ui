@@ -1,8 +1,11 @@
 import type { KaraokeFiles } from '@/karaoke';
 
+export type RecognitionModel = 'whisperx' | 'qwen';
+
 interface CachedSong extends KaraokeFiles {
   url: string;
   lyrics?: string | null;
+  model?: RecognitionModel;
   lastUsed: number;
 }
 
@@ -34,6 +37,7 @@ function openCache(): Promise<IDBDatabase> {
 async function accessCache(
   url: string,
   lyrics: string | null,
+  model: RecognitionModel,
   files?: KaraokeFiles,
 ): Promise<KaraokeFiles | undefined> {
   const db = await openCache();
@@ -50,7 +54,11 @@ async function accessCache(
         try {
           const entries: CachedSong[] = request.result;
           const existing = entries.find((entry) => entry.url === url);
-          const song = files ?? (existing && (existing.lyrics ?? null) === lyrics ? existing : undefined);
+          const song =
+            files ??
+            (existing && (existing.lyrics ?? null) === lyrics && (existing.model ?? 'whisperx') === model
+              ? existing
+              : undefined);
           if (!song) return;
           result = { audio: song.audio, subtitles: song.subtitles, subtitleName: song.subtitleName };
           const lastUsed = Math.max(Date.now(), ...entries.map((entry) => entry.lastUsed + 1));
@@ -58,7 +66,7 @@ async function accessCache(
             entries.sort((a, b) => a.lastUsed - b.lastUsed);
             store.delete(entries[0].url);
           }
-          store.put({ url, lyrics, ...result, lastUsed } satisfies CachedSong);
+          store.put({ url, lyrics, model, ...result, lastUsed } satisfies CachedSong);
         } catch (error) {
           transaction.abort();
           reject(error);
@@ -70,10 +78,19 @@ async function accessCache(
   }
 }
 
-export async function getCachedSong(url: string, lyrics: string | null): Promise<KaraokeFiles | undefined> {
-  return accessCache(url, lyrics);
+export async function getCachedSong(
+  url: string,
+  lyrics: string | null,
+  model: RecognitionModel,
+): Promise<KaraokeFiles | undefined> {
+  return accessCache(url, lyrics, model);
 }
 
-export async function cacheSong(url: string, lyrics: string | null, files: KaraokeFiles): Promise<void> {
-  await accessCache(url, lyrics, files);
+export async function cacheSong(
+  url: string,
+  lyrics: string | null,
+  model: RecognitionModel,
+  files: KaraokeFiles,
+): Promise<void> {
+  await accessCache(url, lyrics, model, files);
 }

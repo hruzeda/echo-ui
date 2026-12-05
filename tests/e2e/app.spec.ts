@@ -119,7 +119,7 @@ test('prepares a track and follows subtitles when seeking', async ({ page }) => 
   );
   const body = await zip.generateAsync({ type: 'nodebuffer' });
   await page.route('**/separate', async (route) => {
-    expect(route.request().postDataJSON()).toEqual({ url: 'https://youtube.com/watch?v=test' });
+    expect(route.request().postDataJSON()).toEqual({ url: 'https://youtube.com/watch?v=test', model: 'whisperx' });
     await route.fulfill({ status: 200, contentType: 'application/zip', body });
   });
   await page.goto('/');
@@ -222,7 +222,7 @@ test('uses prepared lyric line breaks and fits the prioritized window as space c
   );
   await page.goto('/');
   await page.getByLabel('VIDEO URL').fill('https://youtube.com/watch?v=lines');
-  await page.getByText('Add lyrics for alignment (optional)').click();
+  await page.getByText('Lyrics and speech recognition options').click();
   await page.getByLabel('LYRICS', { exact: true }).fill('one\ntwo\nthree\nfour\nfive\nsix\nseven');
   await page.getByRole('button', { name: 'Create karaoke track' }).click();
   await expect(page.getByText('Saved on this device.')).toBeVisible();
@@ -326,7 +326,7 @@ test('sends optional lyrics and reuses only the matching cached version', async 
   zip.file('no_vocals.mp3', silentWav());
   zip.file('vocals.srt', '1\n00:00:01,000 --> 00:00:02,000\nAligned text');
   const body = await zip.generateAsync({ type: 'nodebuffer' });
-  const requests: { url: string; lyrics?: string }[] = [];
+  const requests: { url: string; lyrics?: string; model: string }[] = [];
   await page.route('**/separate', async (route) => {
     const request = route.request().postDataJSON();
     requests.push(request);
@@ -342,14 +342,17 @@ test('sends optional lyrics and reuses only the matching cached version', async 
   const prepare = page.getByRole('button', { name: 'Create karaoke track' });
   await prepare.click();
   await expect(page.getByText('Saved on this device.')).toBeVisible();
-  expect(requests).toEqual([{ url }]);
-  await page.getByText('Add lyrics for alignment (optional)').click();
+  expect(requests).toEqual([{ url, model: 'whisperx' }]);
+  await page.getByText('Lyrics and speech recognition options').click();
   const lyrics = page.getByLabel('LYRICS', { exact: true });
   const supplied = 'First line\nSecond line';
   await lyrics.fill(supplied);
   await prepare.click();
   await expect(page.getByText('Saved on this device.')).toBeVisible();
-  expect(requests).toEqual([{ url }, { url, lyrics: supplied }]);
+  expect(requests).toEqual([
+    { url, model: 'whisperx' },
+    { url, lyrics: supplied, model: 'whisperx' },
+  ]);
   await prepare.click();
   await expect(page.getByText('Loaded from this device.')).toBeVisible();
   expect(requests).toHaveLength(2);
@@ -362,7 +365,7 @@ test('sends optional lyrics and reuses only the matching cached version', async 
   expect(requests).toHaveLength(3);
   await page.reload();
   await page.getByLabel('VIDEO URL').fill(url);
-  await page.getByText('Add lyrics for alignment (optional)').click();
+  await page.getByText('Lyrics and speech recognition options').click();
   await lyrics.fill(supplied);
   await prepare.click();
   await expect(page.getByText('Loaded from this device.')).toBeVisible();
@@ -370,7 +373,48 @@ test('sends optional lyrics and reuses only the matching cached version', async 
   await lyrics.fill('');
   await prepare.click();
   await expect(page.getByText('Saved on this device.')).toBeVisible();
-  expect(requests).toEqual([{ url }, { url, lyrics: supplied }, { url, lyrics: 'Unmatched words' }, { url }]);
+  expect(requests).toEqual([
+    { url, model: 'whisperx' },
+    { url, lyrics: supplied, model: 'whisperx' },
+    { url, lyrics: 'Unmatched words', model: 'whisperx' },
+    { url, model: 'whisperx' },
+  ]);
+});
+
+test('switches recognition models without reusing a different model’s cached track', async ({ page }) => {
+  const zip = new JSZip();
+  zip.file('no_vocals.mp3', silentWav());
+  const body = await zip.generateAsync({ type: 'nodebuffer' });
+  const requests: { url: string; lyrics?: string; model: string }[] = [];
+  await page.route('**/separate', async (route) => {
+    requests.push(route.request().postDataJSON());
+    await route.fulfill({ status: 200, contentType: 'application/zip', body });
+  });
+  await page.goto('/');
+  const url = 'https://youtube.com/watch?v=model';
+  await page.getByLabel('VIDEO URL').fill(url);
+  await page.getByText('Lyrics and speech recognition options').click();
+  await page.getByLabel('LYRICS', { exact: true }).fill('Some lyrics');
+  const prepare = page.getByRole('button', { name: 'Create karaoke track' });
+  await prepare.click();
+  await expect(page.getByText('Saved on this device.')).toBeVisible();
+  const model = page.getByLabel('MODEL', { exact: true });
+  await model.selectOption('qwen');
+  await prepare.click();
+  await expect(page.getByText('Saved on this device.')).toBeVisible();
+  await prepare.click();
+  await expect(page.getByText('Loaded from this device.')).toBeVisible();
+  await page.getByRole('button', { name: 'Reprocess track' }).click();
+  await expect(page.getByText('Saved on this device.')).toBeVisible();
+  await model.selectOption('whisperx');
+  await prepare.click();
+  await expect(page.getByText('Saved on this device.')).toBeVisible();
+  expect(requests).toEqual([
+    { url, lyrics: 'Some lyrics', model: 'whisperx' },
+    { url, lyrics: 'Some lyrics', model: 'qwen' },
+    { url, lyrics: 'Some lyrics', model: 'qwen' },
+    { url, lyrics: 'Some lyrics', model: 'whisperx' },
+  ]);
 });
 
 test('validates lyrics without rejecting the 10,000-character limit', async ({ page }) => {
@@ -384,7 +428,7 @@ test('validates lyrics without rejecting the 10,000-character limit', async ({ p
   });
   await page.goto('/');
   await page.getByLabel('VIDEO URL').fill('https://youtube.com/watch?v=test');
-  await page.getByText('Add lyrics for alignment (optional)').click();
+  await page.getByText('Lyrics and speech recognition options').click();
   const lyrics = page.getByLabel('LYRICS', { exact: true });
   const prepare = page.getByRole('button', { name: 'Create karaoke track' });
   await lyrics.fill('  \n ');
@@ -399,7 +443,7 @@ test('validates lyrics without rejecting the 10,000-character limit', async ({ p
   await expect(page.getByText('10000 / 10,000 characters')).toBeVisible();
   await prepare.click();
   await expect(page.getByText('Saved on this device.')).toBeVisible();
-  expect(requests).toEqual([{ url: 'https://youtube.com/watch?v=test', lyrics: maximum }]);
+  expect(requests).toEqual([{ url: 'https://youtube.com/watch?v=test', lyrics: maximum, model: 'whisperx' }]);
 });
 
 test('reuses old cached songs when no alignment lyrics are supplied', async ({ page }) => {
@@ -430,15 +474,24 @@ test('reuses old cached songs when no alignment lyrics are supplied', async ({ p
     { url, wav: Array.from(silentWav()) },
   );
   let requests = 0;
+  const zip = new JSZip();
+  zip.file('no_vocals.mp3', silentWav());
+  const body = await zip.generateAsync({ type: 'nodebuffer' });
   await page.route('**/separate', (route) => {
     requests++;
-    return route.abort();
+    expect(route.request().postDataJSON()).toEqual({ url, model: 'qwen' });
+    return route.fulfill({ status: 200, contentType: 'application/zip', body });
   });
   await page.getByLabel('VIDEO URL').fill(url);
   await page.getByRole('button', { name: 'Create karaoke track' }).click();
   await expect(page.getByText('Loaded from this device.')).toBeVisible();
   await expect(page.locator('.current-lyric')).toHaveText('Old cached lyrics');
   expect(requests).toBe(0);
+  await page.getByText('Lyrics and speech recognition options').click();
+  await page.getByLabel('MODEL', { exact: true }).selectOption('qwen');
+  await page.getByRole('button', { name: 'Create karaoke track' }).click();
+  await expect(page.getByText('Saved on this device.')).toBeVisible();
+  expect(requests).toBe(1);
 });
 
 test('plays the response and reports when browser storage is unavailable', async ({ page }) => {
