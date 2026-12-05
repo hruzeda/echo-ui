@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import type { RecognitionModel } from '@/songCache';
+import { recognitionLanguages, supportsLanguage } from '@/data/recognitionLanguages';
 
 const videoUrl = defineModel<string>('videoUrl', { required: true });
 const lyrics = defineModel<string>('lyrics', { required: true });
 const model = defineModel<RecognitionModel>('model', { required: true });
+const language = defineModel<string>('language', { required: true });
 const setupCollapsed = defineModel<boolean>('setupCollapsed', { required: true });
 
 defineProps<{
@@ -63,6 +65,25 @@ const emit = defineEmits<{
           <option value="whisperx">WhisperX (default)</option>
           <option value="qwen">Qwen (experimental)</option>
         </select>
+        <label for="recognition-language">LANGUAGE</label>
+        <select id="recognition-language" v-model="language" aria-describedby="language-help">
+          <option value="">English (default)</option>
+          <option
+            v-for="option in recognitionLanguages"
+            :key="option.code"
+            :value="option.code"
+            :disabled="!supportsLanguage(model, option.code)"
+          >
+            {{ option.name }}
+          </option>
+        </select>
+        <p id="language-help" class="lyrics-help">
+          {{
+            supportsLanguage(model, language)
+              ? 'Used for transcription and alignment.'
+              : 'Choose a language supported by the selected model.'
+          }}
+        </p>
       </details>
       <button class="prepare-button" type="submit" :disabled="loading">
         <span>{{ loading ? 'Preparing your song...' : 'Create karaoke track' }}</span>

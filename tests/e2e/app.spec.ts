@@ -417,6 +417,69 @@ test('switches recognition models without reusing a different model’s cached t
   ]);
 });
 
+test('sends the selected language and caches only matching languages', async ({ page }) => {
+  const zip = new JSZip();
+  zip.file('no_vocals.mp3', silentWav());
+  const body = await zip.generateAsync({ type: 'nodebuffer' });
+  const requests: { url: string; model: string; language?: string; lyrics?: string }[] = [];
+  await page.route('**/separate', async (route) => {
+    requests.push(route.request().postDataJSON());
+    await route.fulfill({ status: 200, contentType: 'application/zip', body });
+  });
+  await page.goto('/');
+  const url = 'https://youtube.com/watch?v=language';
+  await page.getByLabel('VIDEO URL').fill(url);
+  await page.getByText('Lyrics and speech recognition options').click();
+  await page.getByLabel('LYRICS', { exact: true }).fill('Olá');
+  const prepare = page.getByRole('button', { name: 'Create karaoke track' });
+  await prepare.click();
+  await expect(page.getByText('Saved on this device.')).toBeVisible();
+  const language = page.getByLabel('LANGUAGE', { exact: true });
+  await language.selectOption('pt');
+  await prepare.click();
+  await expect(page.getByText('Saved on this device.')).toBeVisible();
+  await prepare.click();
+  await expect(page.getByText('Loaded from this device.')).toBeVisible();
+  await page.getByRole('button', { name: 'Reprocess track' }).click();
+  await expect(page.getByText('Saved on this device.')).toBeVisible();
+  await language.selectOption('');
+  await prepare.click();
+  await expect(page.getByText('Saved on this device.')).toBeVisible();
+  expect(requests).toEqual([
+    { url, model: 'whisperx', lyrics: 'Olá' },
+    { url, model: 'whisperx', lyrics: 'Olá', language: 'pt' },
+    { url, model: 'whisperx', lyrics: 'Olá', language: 'pt' },
+    { url, model: 'whisperx', lyrics: 'Olá' },
+  ]);
+});
+
+test('prevents unsupported language and model combinations', async ({ page }) => {
+  const zip = new JSZip();
+  zip.file('no_vocals.mp3', silentWav());
+  const body = await zip.generateAsync({ type: 'nodebuffer' });
+  const requests: { model: string; language?: string }[] = [];
+  await page.route('**/separate', async (route) => {
+    requests.push(route.request().postDataJSON());
+    await route.fulfill({ status: 200, contentType: 'application/zip', body });
+  });
+  await page.goto('/');
+  await page.getByLabel('VIDEO URL').fill('https://youtube.com/watch?v=languages');
+  await page.getByText('Lyrics and speech recognition options').click();
+  const language = page.getByLabel('LANGUAGE', { exact: true });
+  const model = page.getByLabel('MODEL', { exact: true });
+  await expect(language.locator('option[value="yue"]')).toBeDisabled();
+  await language.selectOption('ar');
+  await model.selectOption('qwen');
+  await expect(language.locator('option[value="ar"]')).toBeDisabled();
+  await page.getByRole('button', { name: 'Create karaoke track' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Choose a language supported by the selected model.');
+  expect(requests).toHaveLength(0);
+  await language.selectOption('yue');
+  await page.getByRole('button', { name: 'Create karaoke track' }).click();
+  await expect(page.getByText('Saved on this device.')).toBeVisible();
+  expect(requests).toEqual([{ url: 'https://youtube.com/watch?v=languages', model: 'qwen', language: 'yue' }]);
+});
+
 test('validates lyrics without rejecting the 10,000-character limit', async ({ page }) => {
   const zip = new JSZip();
   zip.file('no_vocals.mp3', silentWav());

@@ -20,7 +20,10 @@ const lineOptions = computed(() => {
   const index = lyricDisplay.value.index;
   return [[0], [0, 1], [-1, 0, 1], [-1, 0, 1, 2], [-2, -1, 0, 1, 2]].map((offsets) =>
     offsets
-      .map((offset) => ({ line: lyricLines.value[index + offset], offset }))
+      .map((offset) => {
+        const lineIndex = index + offset;
+        return { line: lyricLines.value[lineIndex], lineIndex, offset };
+      })
       .filter((entry) => lyricDisplay.value.current && entry.line !== undefined),
   );
 });
@@ -66,17 +69,19 @@ onBeforeUnmount(() => lyricObserver?.disconnect());
           {{ lyricDisplay.countdown }}
         </p>
         <p v-if="!lyricDisplay.current" class="lyric-placeholder">That’s a wrap.</p>
-        <p
-          v-for="{ line, offset } in lineOptions[visibleOption]"
-          :key="offset"
-          class="lyric-line"
-          :class="offset === 0 ? 'current-lyric' : offset > 0 ? 'next-lyric' : 'previous-lyric'"
-        >
-          <template v-for="(cue, index) in line.cues" :key="index"
-            >{{ index ? ' ' : ''
-            }}<span :class="`lyric-${getCuePhase(cue, currentTime)}`">{{ cue.text }}</span></template
+        <TransitionGroup name="lyric-line" tag="div" class="lyric-lines">
+          <p
+            v-for="{ line, lineIndex, offset } in lineOptions[visibleOption]"
+            :key="lineIndex"
+            class="lyric-line"
+            :class="offset === 0 ? 'current-lyric' : offset > 0 ? 'next-lyric' : 'previous-lyric'"
           >
-        </p>
+            <template v-for="(cue, index) in line.cues" :key="index"
+              >{{ index ? ' ' : ''
+              }}<span :class="`lyric-${getCuePhase(cue, currentTime)}`">{{ cue.text }}</span></template
+            >
+          </p>
+        </TransitionGroup>
       </div>
     </template>
     <template v-else>
@@ -145,6 +150,32 @@ onBeforeUnmount(() => lyricObserver?.disconnect());
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+.lyric-lines {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.lyric-line-move,
+.lyric-line-enter-active,
+.lyric-line-leave-active {
+  transition:
+    transform 280ms ease,
+    opacity 280ms ease;
+}
+.lyric-line-enter-from {
+  opacity: 0;
+  transform: translateY(12px);
+}
+.lyric-line-leave-active {
+  position: absolute;
+  width: 100%;
+}
+.lyric-line-leave-to {
+  opacity: 0;
+  transform: translateY(-12px);
 }
 .lyric-measurements {
   position: absolute;

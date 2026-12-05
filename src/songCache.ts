@@ -6,6 +6,7 @@ interface CachedSong extends KaraokeFiles {
   url: string;
   lyrics?: string | null;
   model?: RecognitionModel;
+  language?: string;
   lastUsed: number;
 }
 
@@ -38,6 +39,7 @@ async function accessCache(
   url: string,
   lyrics: string | null,
   model: RecognitionModel,
+  language: string,
   files?: KaraokeFiles,
 ): Promise<KaraokeFiles | undefined> {
   const db = await openCache();
@@ -56,7 +58,10 @@ async function accessCache(
           const existing = entries.find((entry) => entry.url === url);
           const song =
             files ??
-            (existing && (existing.lyrics ?? null) === lyrics && (existing.model ?? 'whisperx') === model
+            (existing &&
+            (existing.lyrics ?? null) === lyrics &&
+            (existing.model ?? 'whisperx') === model &&
+            (existing.language ?? 'en') === language
               ? existing
               : undefined);
           if (!song) return;
@@ -66,7 +71,7 @@ async function accessCache(
             entries.sort((a, b) => a.lastUsed - b.lastUsed);
             store.delete(entries[0].url);
           }
-          store.put({ url, lyrics, model, ...result, lastUsed } satisfies CachedSong);
+          store.put({ url, lyrics, model, language, ...result, lastUsed } satisfies CachedSong);
         } catch (error) {
           transaction.abort();
           reject(error);
@@ -82,15 +87,17 @@ export async function getCachedSong(
   url: string,
   lyrics: string | null,
   model: RecognitionModel,
+  language: string,
 ): Promise<KaraokeFiles | undefined> {
-  return accessCache(url, lyrics, model);
+  return accessCache(url, lyrics, model, language);
 }
 
 export async function cacheSong(
   url: string,
   lyrics: string | null,
   model: RecognitionModel,
+  language: string,
   files: KaraokeFiles,
 ): Promise<void> {
-  await accessCache(url, lyrics, model, files);
+  await accessCache(url, lyrics, model, language, files);
 }

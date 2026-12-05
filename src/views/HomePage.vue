@@ -3,12 +3,14 @@ import { IonContent, IonPage } from '@ionic/vue';
 import { computed, onBeforeUnmount, ref } from 'vue';
 import KaraokeStage from '@/components/KaraokeStage.vue';
 import SongSetup from '@/components/SongSetup.vue';
+import { supportsLanguage } from '@/data/recognitionLanguages';
 import { extractKaraokeFiles, parseSrt, type KaraokeFiles, type SubtitleCue } from '@/karaoke';
 import { cacheSong, getCachedSong, type RecognitionModel } from '@/songCache';
 
 const videoUrl = ref('');
 const lyrics = ref('');
 const model = ref<RecognitionModel>('whisperx');
+const language = ref('');
 const loading = ref(false);
 const error = ref('');
 const subtitleError = ref('');
@@ -28,6 +30,7 @@ async function prepareSong(force = false) {
   const url = videoUrl.value.trim();
   const suppliedLyrics = lyrics.value || null;
   const selectedModel = model.value;
+  const selectedLanguage = language.value;
   error.value = '';
   subtitleError.value = '';
   cacheNotice.value = '';
@@ -39,6 +42,10 @@ async function prepareSong(force = false) {
     error.value = 'Lyrics must be 10,000 characters or fewer.';
     return;
   }
+  if (!supportsLanguage(selectedModel, selectedLanguage)) {
+    error.value = 'Choose a language supported by the selected model.';
+    return;
+  }
   loading.value = true;
   request = new AbortController();
 
@@ -46,7 +53,7 @@ async function prepareSong(force = false) {
     let files: KaraokeFiles | undefined;
     if (!force) {
       try {
-        files = await getCachedSong(url, suppliedLyrics, selectedModel);
+        files = await getCachedSong(url, suppliedLyrics, selectedModel, selectedLanguage || 'en');
         if (files) cacheNotice.value = 'Loaded from this device.';
       } catch {
         cacheNotice.value = 'Could not read the local song cache.';
@@ -59,11 +66,12 @@ async function prepareSong(force = false) {
       const response = await fetch(`${base}/separate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/zip' },
-        body: JSON.stringify(
-          suppliedLyrics === null
-            ? { url, model: selectedModel }
-            : { url, lyrics: suppliedLyrics, model: selectedModel },
-        ),
+        body: JSON.stringify({
+          url,
+          model: selectedModel,
+          ...(suppliedLyrics === null ? {} : { lyrics: suppliedLyrics }),
+          ...(selectedLanguage ? { language: selectedLanguage } : {}),
+        }),
         signal: request.signal,
       });
       if (!response.ok) {
@@ -84,7 +92,7 @@ async function prepareSong(force = false) {
     preparedUrl.value = url;
     if (!fromCache) {
       try {
-        await cacheSong(url, suppliedLyrics, selectedModel, files);
+        await cacheSong(url, suppliedLyrics, selectedModel, selectedLanguage || 'en', files);
         if (!cacheNotice.value) cacheNotice.value = 'Saved on this device.';
       } catch {
         cacheNotice.value = 'The track is ready, but could not be saved to the local song cache.';
@@ -146,6 +154,7 @@ onBeforeUnmount(() => {
               v-model:video-url="videoUrl"
               v-model:lyrics="lyrics"
               v-model:model="model"
+              v-model:language="language"
               v-model:setup-collapsed="setupCollapsed"
               :audio-url="audioUrl"
               :cache-notice="cacheNotice"

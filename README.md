@@ -11,7 +11,7 @@ Paste a video URL to prepare an instrumental track. Playback controls, including
 
 Optionally expand **Lyrics and speech recognition options** and paste up to 10,000 characters. These lyrics are sent to the backend for forced alignment; leave the field empty to use automatic transcription. The backend can reject lyrics it cannot align.
 
-In the same options, choose experimental Qwen instead of the default WhisperX.
+In the same options, choose experimental Qwen instead of the default WhisperX and optionally select a language for transcription and alignment. Both models default to English; the available languages depend on the selected model. WhisperX may download an alignment model the first time a language is used.
 
 Some transcriptions contain zero-duration cues. The player displays these until the next distinct cue start, or for one second when there is no later cue; their exact duration is an estimate.
 
@@ -21,7 +21,7 @@ The current cue is highlighted, upcoming cues are dimmed, and sung cues return t
 
 Playback automatically collapses the song input to give the player more room. Use **Choose song** to reopen it or **Collapse** to close it manually.
 
-The two most recently used tracks are saved in this browser's IndexedDB, keyed by the exact trimmed video URL. Reusing a URL with the same model and supplied lyrics (or both without lyrics) avoids another API request. Different lyrics or a different model reprocess and replace that URL's cached version; a third URL replaces the least recently used one. Older cached tracks are treated as WhisperX results. Supplied lyrics are stored locally with the instrumental and API-provided subtitles so the cache can match them; manually uploaded subtitles are not saved. Use **Reprocess track** to bypass and update the cache. Browser storage limits, private browsing, or clearing site data can remove or prevent cached tracks. A cache failure is shown in the player and does not prevent requesting or playing a track.
+The two most recently used tracks are saved in this browser's IndexedDB, keyed by the exact trimmed video URL. Reusing a URL with the same model, language, and supplied lyrics (or both without lyrics) avoids another API request. Different lyrics, model, or language reprocess and replace that URL's cached version; a third URL replaces the least recently used one. Older cached tracks are treated as WhisperX and English results. Supplied lyrics are stored locally with the instrumental and API-provided subtitles so the cache can match them; manually uploaded subtitles are not saved. Use **Reprocess track** to bypass and update the cache. Browser storage limits, private browsing, or clearing site data can remove or prevent cached tracks. A cache failure is shown in the player and does not prevent requesting or playing a track.
 
 During development, Vite proxies `/separate` to `http://127.0.0.1:8000`. Set `ECHO_API_URL` when starting Vite to change that target. For a deployed or Capacitor build, set `VITE_API_BASE_URL` at build time to the backend origin (for example `https://api.example.com`), and configure the backend to allow the app's origin via CORS. Alternatively, serve the UI and proxy `/separate` from the same origin.
 
